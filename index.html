@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CloudKey Generator</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{font-family:Inter,system-ui,Arial,sans-serif;color:#172033;background:#f4f7fb}
+*{box-sizing:border-box}body{margin:0}.wrap{max-width:850px;margin:42px auto;padding:0 18px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:26px}.logo{width:44px;height:44px;border-radius:13px;background:#2563eb;color:white;display:grid;place-items:center;font-size:22px}
+h1{font-size:25px;margin:0}header p{margin:3px 0;color:#68758a;font-size:13px}
+.card{background:white;border:1px solid #e3e9f2;border-radius:18px;padding:23px;margin:15px 0;box-shadow:0 5px 22px #1c31500a}
+h2{font-size:17px;margin:0 0 14px}.muted{color:#68758a;font-size:13px;line-height:1.55}
+label{display:block;font-weight:650;font-size:13px;margin:13px 0 7px}
+input,select{width:100%;padding:12px 13px;border:1px solid #d8e0eb;border-radius:10px;font:inherit;background:#fff}
+button{border:0;border-radius:10px;padding:12px 17px;background:#2563eb;color:white;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}.secondary{background:#eef3fb;color:#20314b}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{flex:1}
+.status{padding:12px;border-radius:10px;background:#f1f5fb;color:#33445e;font-size:13px;white-space:pre-wrap;margin-top:12px}
+.warning{background:#fff7e8;color:#805000;border:1px solid #f4dfb5;padding:13px;border-radius:10px;font-size:13px;line-height:1.5}
+.good{background:#ecfdf3;color:#166534}.bad{background:#fff0f0;color:#9b1c1c}
+small{color:#718096}.hidden{display:none}.count{font-size:28px;font-weight:800;color:#2563eb}
+footer{font-size:12px;color:#7b8798;text-align:center;margin:24px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><div class="logo">☁</div><div><h1>CloudKey Generator</h1><p>Create and download your own Google Cloud service-account keys</p></div></header>
+
+<div class="card">
+<h2>1. Connect your Google account</h2>
+<p class="muted">Use your own Google account. This page sends Google API requests directly from your browser; your private JSON keys are not uploaded to this website.</p>
+<label for="clientId">Google OAuth Client ID</label>
+<input id="clientId" placeholder="Paste your Google OAuth Client ID here">
+<div style="margin-top:14px" class="row">
+<button id="connect">Connect Google</button><span id="identity" class="muted">Not connected</span>
+</div>
+<div class="muted" style="margin-top:9px">The OAuth Client ID is a public identifier, not a password. Never paste a Client Secret here.</div>
+</div>
+
+<div class="card">
+<h2>2. Choose a Google Cloud project</h2>
+<label for="project">Your accessible projects</label>
+<div class="row"><select id="project" disabled><option value="">Connect Google first</option></select><button id="refresh" class="secondary" disabled>Refresh projects</button></div>
+<p class="muted">Only projects visible to the Google account you connected will appear.</p>
+</div>
+
+<div class="card">
+<h2>3. Choose how many JSON files to create</h2>
+<div class="row" style="align-items:end"><div><label for="quantity">Number of service accounts / JSON keys (1–50)</label><input id="quantity" type="number" min="1" max="50" value="5"></div><div><div class="count" id="count">5 files</div><small>One separate service account per file</small></div></div>
+<div class="warning" style="margin-top:15px"><b>Important:</b> Each JSON file is a powerful private credential. Download it to a secure device and do not share it. This tool does not grant project roles to the new accounts; permissions must be assigned separately if needed.</div>
+<button id="generate" style="margin-top:16px;width:100%" disabled>Generate JSON files and download ZIP</button>
+<div id="status" class="status">Connect Google and select a project to begin.</div>
+</div>
+
+<footer>CloudKey Generator · Runs in your browser · No Telegram integration · No server-side key storage</footer>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let accessToken=null, userEmail="";
+const API="https://iam.googleapis.com/v1";
+function setStatus(msg,kind=""){ $("status").textContent=msg; $("status").className="status "+kind; }
+function authHeaders(){return {"Authorization":"Bearer "+accessToken,"Content-Type":"application/json"};}
+function updateGenerate(){ $("generate").disabled=!(accessToken && $("project").value); }
+$("quantity").addEventListener("input",()=>{let n=Math.max(1,Math.min(50,Number($("quantity").value)||1));$("count").textContent=n+" files";});
+$("connect").onclick=()=>{
+ const clientId=$("clientId").value.trim();
+ if(!clientId){setStatus("Paste your Google OAuth Client ID first.","bad");return;}
+ if(!window.google?.accounts?.oauth2){setStatus("Google sign-in library is still loading. Wait a few seconds and try again.");return;}
+ const tokenClient=google.accounts.oauth2.initTokenClient({
+  client_id:clientId,
+  scope:"https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email",
+  callback:async (resp)=>{
+   if(resp.error){setStatus("Google authorization failed: "+resp.error,"bad");return;}
+   accessToken=resp.access_token;
+   try{
+    const r=await fetch("https://www.googleapis.com/oauth2/v3/userinfo",{headers:{"Authorization":"Bearer "+accessToken}});
+    const u=await r.json(); userEmail=u.email||"Google account";
+    $("identity").textContent="Connected: "+userEmail;
+    $("project").disabled=false;$("refresh").disabled=false;
+    await loadProjects();
+   }catch(e){setStatus("Could not read Google account details: "+e.message,"bad");}
+  }
+ });
+ tokenClient.requestAccessToken({prompt:"consent"});
+};
+async function loadProjects(){
+ $("project").innerHTML='<option value="">Loading projects…</option>';
+ try{
+  let token="",items=[];
+  do{
+   const url=new URL("https://cloudresourcemanager.googleapis.com/v1/projects");
+   url.searchParams.set("filter","lifecycleState:ACTIVE");
+   if(token)url.searchParams.set("pageToken",token);
+   const r=await fetch(url,{headers:authHeaders()});
+   const data=await r.json();
+   if(!r.ok)throw new Error(data.error?.message||"Project list request failed");
+   items=items.concat(data.projects||[]);token=data.nextPageToken||"";
+  }while(token);
+  $("project").innerHTML='<option value="">Select a project…</option>';
+  items.forEach(p=>{const o=document.createElement("option");o.value=p.projectId;o.textContent=(p.name||p.projectId)+" ("+p.projectId+")";$("project").appendChild(o);});
+  if(!items.length)$("project").innerHTML='<option value="">No accessible projects found</option>';
+  setStatus("Loaded "+items.length+" accessible project(s). Select one to continue.");
+  updateGenerate();
+ }catch(e){$("project").innerHTML='<option value="">Could not load projects</option>';setStatus("Project listing failed: "+e.message+"\nCheck that the Cloud Resource Manager API is enabled and your account has permission to list projects.","bad");}
+}
+$("refresh").onclick=loadProjects;
+$("project").onchange=updateGenerate;
+async function apiPost(url,body){
+ const r=await fetch(url,{method:"POST",headers:authHeaders(),body:JSON.stringify(body)});
+ const data=await r.json();
+ if(!r.ok)throw new Error(data.error?.message||"Google API request failed");
+ return data;
+}
+function b64ToBytes(b64){const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return bytes;}
+$("generate").onclick=async()=>{
+ const projectId=$("project").value;
+ const qty=Number($("quantity").value);
+ if(!projectId||!Number.isInteger(qty)||qty<1||qty>50){setStatus("Select a project and enter a quantity from 1 to 50.","bad");return;}
+ if(!confirm("Create "+qty+" new service accounts and private JSON keys in project "+projectId+"? These are sensitive credentials."))return;
+ $("generate").disabled=true;
+ const zip=new JSZip(),folder=zip.folder("Google-Cloud-JSON");
+ let made=0,errors=[];
+ for(let i=1;i<=qty;i++){
+  try{
+   setStatus("Creating service account "+i+" of "+qty+"…");
+   const suffix=Date.now().toString(36).toLowerCase();
+   const accountId=("ck"+suffix+i.toString().padStart(2,"0")).slice(0,30);
+   const sa=await apiPost(`${API}/projects/${encodeURIComponent(projectId)}/serviceAccounts`,{
+    accountId,serviceAccount:{displayName:`CloudKey account ${i}`,description:"Created by CloudKey Generator at user's request"}
+   });
+   setStatus(`Created account ${i}/${qty}. Generating its private key…`);
+   const key=await apiPost(`${API}/${sa.name}/keys`,{keyAlgorithm:"KEY_ALG_RSA_2048"});
+   const jsonBytes=b64ToBytes(key.privateKeyData);
+   folder.file(`service-account-${String(i).padStart(3,"0")}.json`,jsonBytes);
+   made++;
+  }catch(e){errors.push("File "+i+": "+e.message);}
+ }
+ if(made){
+  setStatus("Preparing ZIP file…");
+  const blob=await zip.generateAsync({type:"blob"});
+  const a=document.createElement("a"),url=URL.createObjectURL(blob);
+  a.href=url;a.download="Google-Cloud-JSON.zip";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
+ }
+ let summary=`Finished. Successfully created ${made} of ${qty} JSON file(s).`;
+ if(errors.length)summary+="\n\nErrors:\n"+errors.join("\n")+"\n\nSome service accounts may have been created without a downloadable key. Review them in Google Cloud Console and delete any unused accounts.";
+ setStatus(summary,errors.length?"bad":"good");
+ $("generate").disabled=false;
+};
+</script>
+</body></html>
